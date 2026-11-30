@@ -33,8 +33,9 @@ final class CameraModel: NSObject, ObservableObject,
 
     enum Power { case off, booting, on }
     var showInfo = true
-    private var focusLocked = false
-    private var zoomChangedAt = Date.distantPast
+    private(set) var focusLocked = false
+    private(set) var zoomChangedAt = Date.distantPast
+    private(set) var lastShotAt = Date.distantPast
     private let clock: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "yyyy/MM/dd HH:mm"; return f
     }()
@@ -317,6 +318,7 @@ final class CameraModel: NSObject, ObservableObject,
     private func blink() {
         blackout = true
         focusLocked = false
+        lastShotAt = Date()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self.blackout = false }
     }
 

@@ -8,14 +8,16 @@ struct DigiCamApp: App {
 }
 
 private let ink = Color(white: 0.20)
+/// LCD and button plate share one corner radius so the two blocks match.
+private let corner: CGFloat = 8
 private func grey(_ w: Double) -> Color { Color(white: w) }
 
 struct ContentView: View {
     @StateObject private var model = CameraModel()
 
     // Held with the volume buttons up, the phone's camera cut-out is at the right end.
-    // The LCD starts as far left as the screen's rounded corners allow; the metal plate
-    // runs to the right edge and frames the cut-out as the camera's viewfinder window.
+    // LCD and button plate are two matching square-cornered blocks; the cut-out sits in
+    // the black beyond them, wrapped in a light ring that shows what the camera is doing.
     private let lcdLeft: CGFloat = 28
     private let lcdMargin: CGFloat = 8
 
@@ -23,18 +25,20 @@ struct ContentView: View {
         GeometryReader { geo in
             let lcdHeight = geo.size.height - 2 * lcdMargin
             let lcdWidth = (lcdHeight * 4 / 3).rounded()
+            // The cut-out is centred in the screen's side inset.
+            let inset = geo.safeAreaInsets.trailing > 20 ? geo.safeAreaInsets.trailing : 59
+            let zone = inset + 8
             HStack(spacing: 0) {
                 glassPanel(lcdWidth: lcdWidth, lcdHeight: lcdHeight)
                     .frame(width: lcdLeft + lcdWidth + 10)
                 ZStack {
                     MetalPlate()
-                    HStack(spacing: 0) {
-                        controls.frame(width: 204).padding(.vertical, 20).frame(maxWidth: .infinity)
-                        Viewfinder(on: model.power != .off, busy: model.busy).frame(width: 64)
-                    }
+                    controls.frame(width: 204).padding(.vertical, 18)
                 }
-                .padding(.vertical, 6)
-                .padding(.trailing, 6)
+                .padding(.vertical, lcdMargin)
+                IslandRing(model: model)
+                    .offset(x: zone / 2 - inset / 2)
+                    .frame(width: zone)
             }
         }
         .ignoresSafeArea()
@@ -49,7 +53,7 @@ struct ContentView: View {
 
     /// One sheet of black glass covering the whole left end, with the LCD set into it.
     private func glassPanel(lcdWidth: CGFloat, lcdHeight: CGFloat) -> some View {
-        let lcd = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        let lcd = RoundedRectangle(cornerRadius: corner, style: .continuous)
         return ZStack(alignment: .topLeading) {
             Color.black
             LCDView(model: model)
@@ -200,10 +204,7 @@ private struct MetalPlate: View {
     private func metal(_ w: Double) -> Color { Color(red: w, green: w * 0.992, blue: w * 0.972) }
 
     var body: some View {
-        // The right-hand corners follow the phone's own screen corners.
-        let outer = max(18, displayCorner() - 6)
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18,
-                                           bottomTrailingRadius: outer, topTrailingRadius: outer, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
         ZStack {
             LinearGradient(colors: [metal(0.93), metal(0.85), metal(0.80), metal(0.84), metal(0.70)],
                            startPoint: .top, endPoint: .bottom)
@@ -258,46 +259,70 @@ private struct ThumbGrip: View {
     }
 }
 
-private func displayCorner() -> CGFloat {
-    (UIScreen.main.value(forKey: "_displayCornerRadius") as? CGFloat) ?? 48
-}
-
-/// The viewfinder eyepiece, with the two status lamps real cameras put beside it.
-/// Its black window is exactly where the phone's camera cut-out sits, so the cut-out
-/// reads as the glass of the eyepiece.
-private struct Viewfinder: View {
-    let on: Bool
-    let busy: Bool
+/// A ring of light wrapped round the phone's camera cut-out. It is the camera's status light:
+///   breathing green  - ready
+///   solid green      - focus locked
+///   white burst      - the shot (it fires like a flash)
+///   orange comet     - writing the photo;  blue comet - exporting
+///   white arc        - zoom level, while you zoom
+private struct IslandRing: View {
+    let model: CameraModel
+    private let size = CGSize(width: 51, height: 140)
+    private let green = Color(red: 0.25, green: 1.0, blue: 0.45)
+    private let orange = Color(red: 1.0, green: 0.6, blue: 0.1)
+    private let blue = Color(red: 0.3, green: 0.6, blue: 1.0)
 
     var body: some View {
-        ZStack {
-            Capsule().fill(.black)
-                .overlay(Capsule().inset(by: 2).strokeBorder(grey(0.16), lineWidth: 2))
-                .overlay(Capsule().strokeBorder(
-                    LinearGradient(colors: [grey(0.45), grey(0.98), grey(0.55), grey(0.90)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 2))
-                .frame(width: 58, height: 152)
-                .shadow(color: .white.opacity(0.7), radius: 0, y: 1)
-                .shadow(color: .black.opacity(0.35), radius: 1.5, y: 1.5)
-            HStack(spacing: 8) {
-                Lamp(color: .green, lit: on && !busy)
-                Lamp(color: .orange, lit: on && busy)
+        TimelineView(.animation) { timeline in
+            let now = timeline.date
+            let t = now.timeIntervalSinceReferenceDate
+            let on = model.power == .on
+            let booting = model.power == .booting
+            let burst = max(0, 1 - now.timeIntervalSince(model.lastShotAt) / 0.5)
+            let zooming = now.timeIntervalSince(model.zoomChangedAt) < 1.5
+            let perimeter = 2 * (size.height - size.width) + .pi * size.width
+            ZStack {
+                Capsule().strokeBorder(grey(0.14), lineWidth: 1.5)
+
+                if booting {
+                    glow(.white, opacity: 0.5 + 0.5 * sin(t * 12))
+                } else if on && model.busy && burst == 0 {
+                    // a comet running round the cut-out
+                    let colour = model.message == "EXPORTING..." ? blue : orange
+                    Capsule().inset(by: 1)
+                        .stroke(colour, style: StrokeStyle(lineWidth: 3, lineCap: .round,
+                                                           dash: [perimeter * 0.22, perimeter * 0.78],
+                                                           dashPhase: -t * perimeter * 1.4))
+                        .shadow(color: colour, radius: 6)
+                } else if on && model.focusLocked {
+                    glow(green, opacity: 1, width: 3.5)
+                } else if on && zooming {
+                    Capsule().inset(by: 1)
+                        .trim(from: 0, to: max(0.02, log(max(1, model.zoom)) / log(4)))
+                        .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .shadow(color: .white, radius: 5)
+                } else if on {
+                    glow(green, opacity: 0.65 + 0.3 * sin(t * 1.8))
+                }
+
+                if burst > 0 {
+                    Capsule().fill(.white).blur(radius: 16)
+                        .scaleEffect(1 + (1 - burst) * 0.9)
+                        .opacity(burst)
+                    glow(.white, opacity: burst, width: 4)
+                }
             }
-            .offset(y: -(76 + 16))
+            .frame(width: size.width, height: size.height)
         }
+        .allowsHitTesting(false)
     }
-}
 
-private struct Lamp: View {
-    let color: Color
-    let lit: Bool
-    var body: some View {
-        Circle()
-            .fill(RadialGradient(colors: lit ? [.white, color, color] : [grey(0.45), grey(0.25)],
-                                 center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: 5))
-            .frame(width: 7, height: 7)
-            .overlay(Circle().strokeBorder(.black.opacity(0.55), lineWidth: 0.8))
-            .shadow(color: lit ? color.opacity(0.9) : .clear, radius: 3)
+    private func glow(_ colour: Color, opacity: Double, width: CGFloat = 2.5) -> some View {
+        Capsule().inset(by: 1)
+            .stroke(colour, lineWidth: width)
+            .shadow(color: colour, radius: 5)
+            .shadow(color: colour.opacity(0.7), radius: 12)
+            .opacity(opacity)
     }
 }
 
