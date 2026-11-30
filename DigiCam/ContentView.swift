@@ -16,10 +16,11 @@ struct ContentView: View {
     // The two ends of the screen are black on purpose: the phone's own camera
     // cut-out sits in one of them (whichever way round you hold it) and disappears.
     private let endCap: CGFloat = 60
+    private let lcdMargin: CGFloat = 8
 
     var body: some View {
         GeometryReader { geo in
-            let lcdHeight = geo.size.height - 16 - 30
+            let lcdHeight = geo.size.height - 2 * lcdMargin
             let lcdWidth = (lcdHeight * 4 / 3).rounded()
             HStack(spacing: 0) {
                 glassPanel(lcdWidth: lcdWidth, lcdHeight: lcdHeight)
@@ -34,7 +35,6 @@ struct ContentView: View {
         }
         .ignoresSafeArea()
         .background(Color.black.ignoresSafeArea())
-        .overlay(BodyBezel().ignoresSafeArea())
         .background(HardwareButtons(model: model))
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -54,16 +54,7 @@ struct ContentView: View {
                 .overlay(lcd.strokeBorder(.black.opacity(0.7), lineWidth: 4).blur(radius: 3))   // screen sits below the glass
                 .clipShape(lcd)
                 .overlay(lcd.strokeBorder(grey(0.20), lineWidth: 0.8))
-                .offset(x: endCap, y: 16)
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text("Flash").font(.system(size: 13, weight: .light)).italic()
-                Text("Back").font(.system(size: 13, weight: .heavy)).italic()
-                Spacer()
-                Text("2.0 MEGA PIXELS").font(.system(size: 6, weight: .semibold)).tracking(1.6)
-            }
-            .foregroundStyle(LinearGradient(colors: [grey(0.92), grey(0.55)], startPoint: .top, endPoint: .bottom))
-            .frame(width: lcdWidth - 10, height: 30)
-            .offset(x: endCap + 5, y: 16 + lcdHeight)
+                .offset(x: endCap, y: lcdMargin)
         }
     }
 
@@ -336,24 +327,5 @@ enum Click {
             up.impactOccurred(intensity: 0.6)
             down.prepare()
         }
-    }
-}
-
-/// A thin polished-silver rim right at the edge of the body. It follows the phone's
-/// own rounded corners and stays well outside the camera cut-out.
-private struct BodyBezel: View {
-    private var corner: CGFloat {
-        (UIScreen.main.value(forKey: "_displayCornerRadius") as? CGFloat) ?? 48
-    }
-
-    var body: some View {
-        let inset: CGFloat = 2.5
-        RoundedRectangle(cornerRadius: max(0, corner - inset), style: .continuous)
-            .strokeBorder(
-                LinearGradient(colors: [grey(1.0), grey(0.62), grey(0.92), grey(0.45), grey(0.85)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                lineWidth: 2.2)
-            .padding(inset)
-            .allowsHitTesting(false)
     }
 }
