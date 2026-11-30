@@ -13,9 +13,10 @@ private func grey(_ w: Double) -> Color { Color(white: w) }
 struct ContentView: View {
     @StateObject private var model = CameraModel()
 
-    // The two ends of the screen are black on purpose: the phone's own camera
-    // cut-out sits in one of them (whichever way round you hold it) and disappears.
-    private let endCap: CGFloat = 60
+    // Held with the volume buttons up, the phone's camera cut-out is at the right end.
+    // The LCD starts as far left as the screen's rounded corners allow; the metal plate
+    // runs to the right edge and frames the cut-out as the camera's viewfinder window.
+    private let lcdLeft: CGFloat = 28
     private let lcdMargin: CGFloat = 8
 
     var body: some View {
@@ -24,13 +25,16 @@ struct ContentView: View {
             let lcdWidth = (lcdHeight * 4 / 3).rounded()
             HStack(spacing: 0) {
                 glassPanel(lcdWidth: lcdWidth, lcdHeight: lcdHeight)
-                    .frame(width: endCap + lcdWidth + 12)
+                    .frame(width: lcdLeft + lcdWidth + 10)
                 ZStack {
                     MetalPlate()
-                    controls.frame(width: 204).padding(.vertical, 20)
+                    HStack(spacing: 0) {
+                        controls.frame(width: 204).padding(.vertical, 20).frame(maxWidth: .infinity)
+                        Viewfinder(on: model.power != .off, busy: model.busy).frame(width: 64)
+                    }
                 }
-                .padding(.vertical, 9)
-                Color.black.frame(width: endCap - 6)
+                .padding(.vertical, 6)
+                .padding(.trailing, 6)
             }
         }
         .ignoresSafeArea()
@@ -54,7 +58,7 @@ struct ContentView: View {
                 .overlay(lcd.strokeBorder(.black.opacity(0.7), lineWidth: 4).blur(radius: 3))   // screen sits below the glass
                 .clipShape(lcd)
                 .overlay(lcd.strokeBorder(grey(0.20), lineWidth: 0.8))
-                .offset(x: endCap, y: lcdMargin)
+                .offset(x: lcdLeft, y: lcdMargin)
         }
     }
 
@@ -73,10 +77,6 @@ struct ContentView: View {
         VStack(spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 7) {
-                        Lamp(color: .green, lit: model.power != .off && !model.busy)
-                        Lamp(color: .orange, lit: model.power != .off && model.busy)
-                    }
                     labelled("ON/OFF") {
                         Button { model.togglePower() } label: {
                             Image(systemName: "power").font(.system(size: 9, weight: .heavy))
@@ -200,7 +200,10 @@ private struct MetalPlate: View {
     private func metal(_ w: Double) -> Color { Color(red: w, green: w * 0.992, blue: w * 0.972) }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        // The right-hand corners follow the phone's own screen corners.
+        let outer = max(18, displayCorner() - 6)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18,
+                                           bottomTrailingRadius: outer, topTrailingRadius: outer, style: .continuous)
         ZStack {
             LinearGradient(colors: [metal(0.93), metal(0.85), metal(0.80), metal(0.84), metal(0.70)],
                            startPoint: .top, endPoint: .bottom)
@@ -251,6 +254,36 @@ private struct ThumbGrip: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private func displayCorner() -> CGFloat {
+    (UIScreen.main.value(forKey: "_displayCornerRadius") as? CGFloat) ?? 48
+}
+
+/// The viewfinder eyepiece, with the two status lamps real cameras put beside it.
+/// Its black window is exactly where the phone's camera cut-out sits, so the cut-out
+/// reads as the glass of the eyepiece.
+private struct Viewfinder: View {
+    let on: Bool
+    let busy: Bool
+
+    var body: some View {
+        ZStack {
+            Capsule().fill(.black)
+                .overlay(Capsule().inset(by: 2).strokeBorder(grey(0.16), lineWidth: 2))
+                .overlay(Capsule().strokeBorder(
+                    LinearGradient(colors: [grey(0.45), grey(0.98), grey(0.55), grey(0.90)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 2))
+                .frame(width: 58, height: 152)
+                .shadow(color: .white.opacity(0.7), radius: 0, y: 1)
+                .shadow(color: .black.opacity(0.35), radius: 1.5, y: 1.5)
+            HStack(spacing: 8) {
+                Lamp(color: .green, lit: on && !busy)
+                Lamp(color: .orange, lit: on && busy)
+            }
+            .offset(y: -(76 + 16))
         }
     }
 }
