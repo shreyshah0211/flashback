@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 
 @main
@@ -17,7 +18,7 @@ struct ContentView: View {
 
     // Held with the volume buttons up, the phone's camera cut-out is at the right end.
     // LCD and button plate are two matching square-cornered blocks; the cut-out sits in
-    // the black beyond them, wrapped in a light ring that shows what the camera is doing.
+    // the plain black beyond them.
     private let lcdLeft: CGFloat = 28
     private let lcdMargin: CGFloat = 8
 
@@ -25,7 +26,6 @@ struct ContentView: View {
         GeometryReader { geo in
             let lcdHeight = geo.size.height - 2 * lcdMargin
             let lcdWidth = (lcdHeight * 4 / 3).rounded()
-            // The cut-out is centred in the screen's side inset.
             let inset = geo.safeAreaInsets.trailing > 20 ? geo.safeAreaInsets.trailing : 59
             let zone = inset + 8
             HStack(spacing: 0) {
@@ -36,9 +36,7 @@ struct ContentView: View {
                     controls.frame(width: 204).padding(.vertical, 18)
                 }
                 .padding(.vertical, lcdMargin)
-                IslandRing(model: model)
-                    .offset(x: zone / 2 - inset / 2)
-                    .frame(width: zone)
+                Color.black.frame(width: zone)
             }
         }
         .ignoresSafeArea()
@@ -58,6 +56,7 @@ struct ContentView: View {
             Color.black
             LCDView(model: model)
                 .frame(width: lcdWidth, height: lcdHeight)
+                .overlay { if model.picking { PhotoPicker(model: model) } }
                 .overlay(glassGlare)
                 .overlay(lcd.strokeBorder(.black.opacity(0.7), lineWidth: 4).blur(radius: 3))   // screen sits below the glass
                 .clipShape(lcd)
@@ -81,6 +80,10 @@ struct ContentView: View {
         VStack(spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 7) {
+                        Lamp(color: .green, lit: model.power != .off && !model.busy)
+                        Lamp(color: .orange, lit: model.power != .off && model.busy)
+                    }
                     labelled("ON/OFF") {
                         Button { model.togglePower() } label: {
                             Image(systemName: "power").font(.system(size: 9, weight: .heavy))
@@ -178,12 +181,15 @@ struct ContentView: View {
             padKey("arrowtriangle.left.fill") { model.previousLook() }.offset(x: -d * 0.345)
             padKey("arrowtriangle.right.fill") { model.nextLook() }.offset(x: d * 0.345)
 
-            Button { model.shutter() } label: {
+            // Two-stage, like the volume button: touch = focus lock, lift = shoot.
+            // On the export screen it selects all / none instead.
+            HoldKey(shape: Circle(),
+                    down: { if model.picking { model.toggleAllPicked() } else { model.shutterDown() } },
+                    up: { model.shutterUp() }) {
                 VStack(spacing: 0) { Text("FUNC."); Text("SET") }
                     .font(.system(size: 7, weight: .heavy)).foregroundStyle(ink)
                     .frame(width: d * 0.37, height: d * 0.37)
             }
-            .buttonStyle(KeyStyle(shape: Circle()))
         }
         .frame(width: d, height: d)
     }
@@ -259,70 +265,98 @@ private struct ThumbGrip: View {
     }
 }
 
-/// A ring of light wrapped round the phone's camera cut-out. It is the camera's status light:
-///   breathing green  - ready
-///   solid green      - focus locked
-///   white burst      - the shot (it fires like a flash)
-///   orange comet     - writing the photo;  blue comet - exporting
-///   white arc        - zoom level, while you zoom
-private struct IslandRing: View {
-    let model: CameraModel
-    private let size = CGSize(width: 51, height: 140)
-    private let green = Color(red: 0.25, green: 1.0, blue: 0.45)
+private struct Lamp: View {
+    let color: Color
+    let lit: Bool
+    var body: some View {
+        Circle()
+            .fill(RadialGradient(colors: lit ? [.white, color, color] : [grey(0.45), grey(0.25)],
+                                 center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: 5))
+            .frame(width: 7, height: 7)
+            .overlay(Circle().strokeBorder(.black.opacity(0.55), lineWidth: 0.8))
+            .shadow(color: lit ? color.opacity(0.9) : .clear, radius: 3)
+    }
+}
+
+/// The export screen shown on the LCD: tap photos to tick them.
+private struct PhotoPicker: View {
+    @ObservedObject var model: CameraModel
     private let orange = Color(red: 1.0, green: 0.6, blue: 0.1)
-    private let blue = Color(red: 0.3, green: 0.6, blue: 1.0)
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            let now = timeline.date
-            let t = now.timeIntervalSinceReferenceDate
-            let on = model.power == .on
-            let booting = model.power == .booting
-            let burst = max(0, 1 - now.timeIntervalSince(model.lastShotAt) / 0.5)
-            let zooming = now.timeIntervalSince(model.zoomChangedAt) < 1.5
-            let perimeter = 2 * (size.height - size.width) + .pi * size.width
-            ZStack {
-                Capsule().strokeBorder(grey(0.14), lineWidth: 1.5)
-
-                if booting {
-                    glow(.white, opacity: 0.5 + 0.5 * sin(t * 12))
-                } else if on && model.busy && burst == 0 {
-                    // a comet running round the cut-out
-                    let colour = model.message == "EXPORTING..." ? blue : orange
-                    Capsule().inset(by: 1)
-                        .stroke(colour, style: StrokeStyle(lineWidth: 3, lineCap: .round,
-                                                           dash: [perimeter * 0.22, perimeter * 0.78],
-                                                           dashPhase: -t * perimeter * 1.4))
-                        .shadow(color: colour, radius: 6)
-                } else if on && model.focusLocked {
-                    glow(green, opacity: 1, width: 3.5)
-                } else if on && zooming {
-                    Capsule().inset(by: 1)
-                        .trim(from: 0, to: max(0.02, log(max(1, model.zoom)) / log(4)))
-                        .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .shadow(color: .white, radius: 5)
-                } else if on {
-                    glow(green, opacity: 0.65 + 0.3 * sin(t * 1.8))
+        VStack(spacing: 0) {
+            HStack {
+                Text("SELECT PHOTOS TO EXPORT")
+                Spacer()
+                Text("\(model.picked.count) SELECTED").foregroundStyle(orange)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                    ForEach(model.roll.reversed(), id: \.self) { file in
+                        let on = model.picked.contains(file)
+                        Thumbnail(file: file)
+                            .overlay(Rectangle().strokeBorder(on ? orange : .clear, lineWidth: 3))
+                            .overlay(alignment: .topTrailing) {
+                                ZStack {
+                                    Rectangle().fill(on ? orange : Color.black.opacity(0.55))
+                                    Rectangle().strokeBorder(.white, lineWidth: 1.5)
+                                    if on { Image(systemName: "checkmark").font(.system(size: 10, weight: .black)) }
+                                }
+                                .frame(width: 18, height: 18).padding(5)
+                            }
+                            .overlay(alignment: .bottomLeading) {
+                                if model.isExported(file) {
+                                    Text("EXPORTED").font(.custom("Menlo-Bold", size: 8))
+                                        .padding(2).background(.black.opacity(0.6)).padding(3)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture { model.togglePick(file) }
+                    }
                 }
+                .padding(.horizontal, 6)
+            }
+            HStack {
+                Text("FUNC.SET: ALL")
+                Spacer()
+                Text("PLAY: CANCEL")
+                Spacer()
+                Text("EXPORT: SAVE").foregroundStyle(model.picked.isEmpty ? Color.gray : orange)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+        }
+        .font(.custom("Menlo-Bold", size: 11))
+        .foregroundStyle(.white)
+        .background(Color.black)
+    }
+}
 
-                if burst > 0 {
-                    Capsule().fill(.white).blur(radius: 16)
-                        .scaleEffect(1 + (1 - burst) * 0.9)
-                        .opacity(burst)
-                    glow(.white, opacity: burst, width: 4)
+private struct Thumbnail: View {
+    let file: URL
+    private static let cache = NSCache<NSURL, UIImage>()
+
+    var body: some View {
+        Color(white: 0.1)
+            .aspectRatio(4.0 / 3.0, contentMode: .fit)
+            .overlay {
+                if let image = Self.load(file) {
+                    Image(uiImage: image).resizable().interpolation(.low).scaledToFill()
                 }
             }
-            .frame(width: size.width, height: size.height)
-        }
-        .allowsHitTesting(false)
+            .clipped()
     }
 
-    private func glow(_ colour: Color, opacity: Double, width: CGFloat = 2.5) -> some View {
-        Capsule().inset(by: 1)
-            .stroke(colour, lineWidth: width)
-            .shadow(color: colour, radius: 5)
-            .shadow(color: colour.opacity(0.7), radius: 12)
-            .opacity(opacity)
+    private static func load(_ file: URL) -> UIImage? {
+        if let hit = cache.object(forKey: file as NSURL) { return hit }
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 320,
+              ] as CFDictionary) else { return nil }
+        let image = UIImage(cgImage: cg)
+        cache.setObject(image, forKey: file as NSURL)
+        return image
     }
 }
 
@@ -342,6 +376,34 @@ private struct KeyFace<S: InsettableShape>: View {
         }
         .shadow(color: .white.opacity(0.75), radius: 0, y: 1)
         .shadow(color: .black.opacity(down ? 0 : 0.3), radius: 1.2, y: 1.5)
+    }
+}
+
+/// A key that reports both the press and the release.
+private struct HoldKey<S: InsettableShape, Label: View>: View {
+    let shape: S
+    let down: () -> Void
+    let up: () -> Void
+    @ViewBuilder let label: () -> Label
+    @State private var pressed = false
+
+    var body: some View {
+        label()
+            .offset(y: pressed ? 0.8 : 0)
+            .background(KeyFace(shape: shape, down: pressed))
+            .contentShape(shape)
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !pressed else { return }
+                    pressed = true
+                    Click.feel(true)
+                    down()
+                }
+                .onEnded { _ in
+                    pressed = false
+                    Click.feel(false)
+                    up()
+                })
     }
 }
 

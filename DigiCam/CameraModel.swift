@@ -23,7 +23,13 @@ final class CameraModel: NSObject, ObservableObject,
     @Published var flash: FlashSetting = .auto
     @Published var stampOn = true
     @Published var zoom: CGFloat = 1
-    @Published var reviewing = false
+    @Published var reviewing = false          // playback, entered with the PLAY button
+    @Published var picking = false            // choosing photos to export
+    @Published var picked: Set<URL> = []
+    private var quickView = false             // the brief look at a photo right after taking it
+    private var shutterHeld = false
+    private var shotQueued = false
+    private var focusAt = Date.distantPast
     @Published var blackout = false
     @Published var busy = false
     @Published var shots = UserDefaults.standard.integer(forKey: "shots")
@@ -56,7 +62,7 @@ final class CameraModel: NSObject, ObservableObject,
     private var demoTimer: Timer?
     private var started = false
     // Every photo taken is also kept inside the app, so playback can flip through them.
-    private var roll: [URL] = []
+    @Published private(set) var roll: [URL] = []
     private var playIndex = 0
     private var exported = Set(UserDefaults.standard.stringArray(forKey: "exported") ?? [])
     private let rollFolder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -148,7 +154,7 @@ final class CameraModel: NSObject, ObservableObject,
     /// What the LCD shows right now. Called on the main thread for every screen refresh.
     func displayImage() -> CIImage? {
         guard power == .on, !blackout else { return nil }
-        if reviewing, let reviewImage { return reviewImage }
+        if reviewing || quickView, let reviewImage { return reviewImage }
         lock.lock(); let raw = latestRaw; lock.unlock()
         guard let raw else { return nil }
         return DigiFilter.apply(raw, look: look, stamp: stampOn ? currentStamp() : nil,
@@ -169,7 +175,7 @@ final class CameraModel: NSObject, ObservableObject,
         switch power {
         case .off: s.mode = .off
         case .booting: s.mode = .boot
-        case .on: s.mode = blackout ? .off : (reviewing ? .play : .live)
+        case .on: s.mode = blackout ? .off : (reviewing || quickView ? .play : .live)
         }
         s.info = showInfo
         s.look = look.name
@@ -207,18 +213,22 @@ final class CameraModel: NSObject, ObservableObject,
         } else {
             power = .off
             reviewing = false
+            picking = false
+            quickView = false
             Sound.shared.play(.off)
         }
     }
 
     // MARK: Controls
 
-    func nextLook() { if browse(1) { return }; guard ready else { return }; lookIndex = (lookIndex + 1) % Look.all.count; tick() }
-    func previousLook() { if browse(-1) { return }; guard ready else { return }; lookIndex = (lookIndex + Look.all.count - 1) % Look.all.count; tick() }
-    func cycleFlash() { guard ready else { return }; flash = flash.next; tick() }
-    func toggleStamp() { guard ready else { return }; stampOn.toggle(); tick() }
+    func nextLook() { if browse(1) { return }; guard begin() else { return }; lookIndex = (lookIndex + 1) % Look.all.count; tick() }
+    func previousLook() { if browse(-1) { return }; guard begin() else { return }; lookIndex = (lookIndex + Look.all.count - 1) % Look.all.count; tick() }
+    func cycleFlash() { guard begin() else { return }; flash = flash.next; tick() }
+    func toggleStamp() { guard begin() else { return }; stampOn.toggle(); tick() }
     func toggleInfo() { guard power == .on else { return }; showInfo.toggle(); tick() }
     func togglePlayback() {
+        if picking { picking = false; tick(); return }   // PLAY backs out of the export screen
+        quickView = false
         guard power == .on, !roll.isEmpty else { return }
         if reviewing {
             reviewing = false
@@ -228,6 +238,19 @@ final class CameraModel: NSObject, ObservableObject,
         }
         tick()
     }
+
+    func togglePick(_ file: URL) {
+        if picked.contains(file) { picked.remove(file) } else { picked.insert(file) }
+        Sound.shared.play(.key)
+    }
+
+    /// FUNC. SET on the export screen: select everything, or clear the selection.
+    func toggleAllPicked() {
+        picked = picked.count == roll.count ? [] : Set(roll)
+        Sound.shared.play(.key)
+    }
+
+    func isExported(_ file: URL) -> Bool { exported.contains(file.lastPathComponent) }
 
     private func show(_ index: Int) {
         playIndex = index
@@ -243,7 +266,7 @@ final class CameraModel: NSObject, ObservableObject,
     }
 
     func zoomStep(_ direction: Int) {
-        guard ready else { return }
+        guard begin() else { return }
         let z = min(max(zoom * (direction > 0 ? 1.25 : 0.8), 1), 4)
         zoom = z
         zoomChangedAt = Date()
@@ -257,7 +280,13 @@ final class CameraModel: NSObject, ObservableObject,
         }
     }
 
-    private var ready: Bool { power == .on && !reviewing }
+    /// True when a shooting control may act. Any press also dismisses the after-shot quick view,
+    /// so a press right after a photo is never swallowed.
+    private func begin() -> Bool {
+        guard power == .on, !reviewing, !picking else { return false }
+        quickView = false
+        return true
+    }
 
     private func tick() {
         Sound.shared.play(.key)
@@ -265,15 +294,48 @@ final class CameraModel: NSObject, ObservableObject,
 
     // MARK: Shutter
 
-    /// Press: focus locks (green brackets, beep-beep). A beat later: the shot. Real cameras have that lag.
-    func shutter() {
+    /// Works like a real two-stage shutter button.
+    /// Press: focus locks - the brackets in the middle go green and it beeps.
+    /// Release: the photo is taken, but never sooner than half a second after the lock,
+    /// so even a quick tap shows the green brackets first.
+    func shutterDown() {
         guard power == .on else { return }
-        if reviewing { reviewing = false; return }   // tap the shutter to leave playback
-        guard !busy else { return }
-        busy = true
+        if picking { picking = false; return }       // half-press backs out to shooting
+        if reviewing { reviewing = false; return }
+        quickView = false
+        guard !shutterHeld, !shotQueued else { return }
+        shutterHeld = true
         focusLocked = true
+        focusAt = Date()
         Sound.shared.play(.focus)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { self.fire() }
+    }
+
+    func shutterUp() {
+        guard shutterHeld else { return }
+        shutterHeld = false
+        shotQueued = true
+        let wait = max(0, 0.5 - Date().timeIntervalSince(focusAt))
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.fireWhenFree() }
+    }
+
+    /// A press made while the last photo is still being written is kept, not dropped.
+    private func fireWhenFree() {
+        guard power == .on else { shotQueued = false; focusLocked = false; return }
+        guard !busy else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.fireWhenFree() }
+            return
+        }
+        shotQueued = false
+        busy = true
+        quickView = false
+        focusLocked = true
+        fire()
+    }
+
+    func shutterCancel() {
+        guard shutterHeld else { return }
+        shutterHeld = false
+        focusLocked = false
     }
 
     private func fire() {
@@ -333,7 +395,7 @@ final class CameraModel: NSObject, ObservableObject,
         }
         DispatchQueue.main.async {
             // The orange light stays on a moment longer: "writing to card".
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.busy = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.busy = false }
             guard let jpeg, let shown = CIImage(data: jpeg) else {
                 self.flashMessage("CAPTURE ERROR")
                 return
@@ -346,10 +408,10 @@ final class CameraModel: NSObject, ObservableObject,
                 self.playIndex = self.roll.count - 1
             }
             UserDefaults.standard.set(self.shots, forKey: "shots")
-            self.reviewing = true
+            self.quickView = true
             let count = self.shots
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
-                if self.shots == count { self.reviewing = false }
+                if self.shots == count { self.quickView = false }
             }
         }
     }
@@ -357,20 +419,21 @@ final class CameraModel: NSObject, ObservableObject,
     // MARK: Export
 
     /// Photos stay on the "card" (inside the app) until exported, like a real camera.
-    /// In playback this exports the photo on screen; otherwise every photo not exported yet.
+    /// EXPORT opens a screen of thumbnails; tap the ones you want, then press EXPORT again.
     func export() {
         guard power == .on, !busy else { return }
         tick()
-        let files: [URL]
-        if reviewing, roll.indices.contains(playIndex) {
-            files = [roll[playIndex]]
-        } else {
-            files = roll.filter { !exported.contains($0.lastPathComponent) }
-        }
-        guard !files.isEmpty else {
-            flashMessage(roll.isEmpty ? "NO PHOTOS" : "ALL EXPORTED")
+        quickView = false
+        guard picking else {
+            guard !roll.isEmpty else { flashMessage("NO PHOTOS"); return }
+            reviewing = false
+            picked = []
+            picking = true
             return
         }
+        let files = roll.filter { picked.contains($0) }
+        guard !files.isEmpty else { return }
+        picking = false
         busy = true
         message = "EXPORTING..."
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in

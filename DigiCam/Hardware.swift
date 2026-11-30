@@ -91,7 +91,11 @@ struct HardwareButtons: UIViewRepresentable {
                 if event.phase == .began { model?.nextLook() }      // volume down
             },
             secondary: { [weak model] event in
-                if event.phase == .began { model?.shutter() }       // volume up
+                switch event.phase {                                 // volume up
+                case .began: model?.shutterDown()
+                case .ended: model?.shutterUp()
+                default: model?.shutterCancel()
+                }
             })
         view.addInteraction(interaction)
         return view
