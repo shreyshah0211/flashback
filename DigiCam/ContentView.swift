@@ -16,27 +16,27 @@ private func grey(_ w: Double) -> Color { Color(white: w) }
 struct ContentView: View {
     @StateObject private var model = CameraModel()
 
-    // Held with the volume buttons up, the phone's camera cut-out is at the right end.
-    // LCD and button plate are two matching square-cornered blocks; the cut-out sits in
-    // the plain black beyond them.
-    private let lcdLeft: CGFloat = 28
+    // Held with the power button up (volume buttons underneath, for the left thumb),
+    // the phone's camera cut-out is at the left end. It sits in plain black; the LCD and
+    // button plate are two matching square-cornered blocks to its right.
+    private let rightMargin: CGFloat = 28
     private let lcdMargin: CGFloat = 8
 
     var body: some View {
         GeometryReader { geo in
             let lcdHeight = geo.size.height - 2 * lcdMargin
             let lcdWidth = (lcdHeight * 4 / 3).rounded()
-            let inset = geo.safeAreaInsets.trailing > 20 ? geo.safeAreaInsets.trailing : 59
+            let inset = geo.safeAreaInsets.leading > 20 ? geo.safeAreaInsets.leading : 59
             let zone = inset + 8
             HStack(spacing: 0) {
-                glassPanel(lcdWidth: lcdWidth, lcdHeight: lcdHeight)
-                    .frame(width: lcdLeft + lcdWidth + 10)
+                glassPanel(lcdLeft: zone, lcdWidth: lcdWidth, lcdHeight: lcdHeight)
+                    .frame(width: zone + lcdWidth + 10)
                 ZStack {
                     MetalPlate()
                     controls.frame(width: 204).padding(.vertical, 18)
                 }
                 .padding(.vertical, lcdMargin)
-                Color.black.frame(width: zone)
+                .padding(.trailing, rightMargin)
             }
         }
         .ignoresSafeArea()
@@ -50,7 +50,7 @@ struct ContentView: View {
     // MARK: LCD
 
     /// One sheet of black glass covering the whole left end, with the LCD set into it.
-    private func glassPanel(lcdWidth: CGFloat, lcdHeight: CGFloat) -> some View {
+    private func glassPanel(lcdLeft: CGFloat, lcdWidth: CGFloat, lcdHeight: CGFloat) -> some View {
         let lcd = RoundedRectangle(cornerRadius: corner, style: .continuous)
         return ZStack(alignment: .topLeading) {
             Color.black

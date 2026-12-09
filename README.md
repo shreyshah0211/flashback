@@ -6,7 +6,7 @@ An iPhone app that turns the phone into an early-2000s digital camera.
 
 - The whole screen is the back of the camera: a low-res LCD and metal buttons.
 - The digicam look is applied live in the viewfinder, and the saved photo matches it.
-- Hold the phone sideways with the volume buttons on top. Volume-up is a two-stage shutter: press to lock focus, release to shoot. Volume-down switches look (CCD, WARM, COOL, MONO).
+- Hold the phone sideways with the power button on top and the volume buttons underneath, under your left thumb. Volume-up is a two-stage shutter: press to lock focus, release to shoot. Volume-down switches look (CCD, WARM, COOL, MONO).
 - Photos stay inside the camera until you press EXPORT, tick the ones you want, and press EXPORT again to add them to your camera roll.
 
 ## Running it
